@@ -128,80 +128,551 @@ def analyze_c_abi(sig: str) -> dict:
     }
 
 
-def starter(fn: str, sig: str, comment: str) -> str:
-    """Emit a LeetCode-style C starter from a Python-like signature string."""
-    if fn == "serialize":
-        # special-cased in extend_catalog; fallback prototype pair
+IO_NOTE = (
+    "【编写说明】请编写完整 C 程序（含 main）。判题编译并运行你的整份程序："
+    "每个用例经 stdin 注入输入，比较 stdout 与期望。\n"
+    "【输入格式】不要方括号与 JSON。每个参数占一行（二维数组见下）：\n"
+    "- 树（层序）/ 一维数组：空格分隔的数字与 NULL（大小写均可），"
+    "例如 `3 9 20 NULL NULL 15 7`；空树或空数组输出空行\n"
+    "- 整数 / 浮点：一行一个数\n"
+    "- 布尔：`1` / `0`（也接受 true/false）\n"
+    "- 字符串：一行原文\n"
+    "- 二维数组：每一行一组空格分隔数字，该参数结束后再给一个空行\n"
+    "【输出格式】不要方括号与逗号：\n"
+    "- 单值：一行（整数 / true/false / 字符串原文）\n"
+    "- 一维序列或层序树：空格分隔（缺子用 NULL），或每值一行均可\n"
+    "- 二维：每一行一组空格分隔数字\n"
+    "判题会忽略行末空格与换行差异，按 token 比较。"
+)
+
+
+def fmt_io_token(v: Any) -> str:
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float):
+        if abs(v - round(v)) < 1e-9:
+            return str(int(round(v)))
+        return f"{v:.10g}".rstrip("0").rstrip(".") if "." in f"{v:.10g}" else f"{v:.10g}"
+    return str(v)
+
+
+def fmt_io_value(v: Any) -> str:
+    """Human / stdout display without JSON brackets."""
+    if isinstance(v, list):
+        if not v:
+            return ""
+        if any(isinstance(x, list) for x in v):
+            return "\n".join(
+                fmt_io_value(row) if isinstance(row, list) else fmt_io_token(row)
+                for row in v
+            )
+        return " ".join(fmt_io_token(x) for x in v)
+    return fmt_io_token(v)
+
+
+def fmt_io_input_label(args: list[Any]) -> str:
+    parts: list[str] = []
+    for a in args:
+        if isinstance(a, list) and a and any(isinstance(x, list) for x in a):
+            parts.append(fmt_io_value(a).replace("\n", " / "))
+        else:
+            text = fmt_io_value(a)
+            parts.append(text if text != "" else "(空)")
+    return " · ".join(parts)
+
+
+def fmt_io_example_input(args: list[Any]) -> str:
+    chunks: list[str] = []
+    for a in args:
+        if isinstance(a, list) and a and any(isinstance(x, list) for x in a):
+            chunks.append(fmt_io_value(a))
+        else:
+            text = fmt_io_value(a)
+            chunks.append(text)  # empty tree → blank line preserved below
+    # Join args with newline; empty string args become blank lines.
+    return "\n".join(chunks)
+
+DEFAULT_CONSTRAINTS = [
+    "请编写完整 C 程序（含 main）；不要依赖判题替你写入口",
+    "节点数目范围见题面；请注意空树与单节点边界",
+    "如无特别说明，节点值范围为合理整数",
+]
+
+# Shared helpers embedded in every starter (full-program mode).
+STARTER_PREAMBLE = r'''#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <ctype.h>
+#include <math.h>
+#include <limits.h>
+
+struct TreeNode {
+    int val;
+    struct TreeNode *left;
+    struct TreeNode *right;
+};
+
+#define TP_LINE_MAX 65536
+#define TP_NODE_MAX 4096
+
+static char tp_line[TP_LINE_MAX];
+
+static int tp_read_line(char *buf, int cap) {
+    if (!fgets(buf, cap, stdin)) {
+        if (cap > 0) buf[0] = '\0';
+        return 0;
+    }
+    size_t n = strlen(buf);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
+    return 1;
+}
+
+static struct TreeNode *tp_new(int v) {
+    struct TreeNode *n = (struct TreeNode *)malloc(sizeof(struct TreeNode));
+    n->val = v;
+    n->left = NULL;
+    n->right = NULL;
+    return n;
+}
+
+static struct TreeNode *tp_build_tree(int *vals, int *nulls, int len) {
+    if (len <= 0) return NULL;
+    struct TreeNode **nodes = (struct TreeNode **)calloc((size_t)len, sizeof(struct TreeNode *));
+    for (int i = 0; i < len; i++) {
+        if (nulls[i]) nodes[i] = NULL;
+        else nodes[i] = tp_new(vals[i]);
+    }
+    int kids = 1;
+    for (int i = 0; i < len; i++) {
+        if (!nodes[i]) continue;
+        if (kids < len) { nodes[i]->left = nodes[kids]; kids++; }
+        if (kids < len) { nodes[i]->right = nodes[kids]; kids++; }
+    }
+    struct TreeNode *root = nodes[0];
+    free(nodes);
+    return root;
+}
+
+static int tp_ci_eq(const char *a, const char *b) {
+    while (*a && *b) {
+        char ca = (char)tolower((unsigned char)*a++);
+        char cb = (char)tolower((unsigned char)*b++);
+        if (ca != cb) return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static int tp_is_null_token(const char *s) {
+    return tp_ci_eq(s, "null") || tp_ci_eq(s, "nil");
+}
+
+/* Parse space/comma separated tokens; optional legacy [ ... ] wrappers. */
+static int tp_next_token(const char **ps, char *buf, int cap) {
+    const char *s = *ps;
+    while (*s && (isspace((unsigned char)*s) || *s == ',' || *s == '[' || *s == ']')) s++;
+    if (!*s) { *ps = s; return 0; }
+    int n = 0;
+    while (*s && !isspace((unsigned char)*s) && *s != ',' && *s != '[' && *s != ']') {
+        if (n + 1 < cap) buf[n++] = *s;
+        s++;
+    }
+    buf[n] = '\0';
+    *ps = s;
+    return n > 0;
+}
+
+static struct TreeNode *tp_parse_tree(const char *s) {
+    int vals[TP_NODE_MAX];
+    int nulls[TP_NODE_MAX];
+    int n = 0;
+    char tok[64];
+    while (n < TP_NODE_MAX && tp_next_token(&s, tok, (int)sizeof(tok))) {
+        if (tp_is_null_token(tok)) {
+            vals[n] = 0; nulls[n] = 1; n++;
+        } else {
+            vals[n] = (int)strtol(tok, NULL, 10); nulls[n] = 0; n++;
+        }
+    }
+    return tp_build_tree(vals, nulls, n);
+}
+
+static struct TreeNode *tp_read_tree(void) {
+    if (!tp_read_line(tp_line, TP_LINE_MAX)) return NULL;
+    return tp_parse_tree(tp_line);
+}
+
+static int tp_read_int(void) {
+    if (!tp_read_line(tp_line, TP_LINE_MAX)) return 0;
+    return (int)strtol(tp_line, NULL, 10);
+}
+
+static double tp_read_double(void) {
+    if (!tp_read_line(tp_line, TP_LINE_MAX)) return 0.0;
+    return strtod(tp_line, NULL);
+}
+
+static bool tp_read_bool(void) {
+    if (!tp_read_line(tp_line, TP_LINE_MAX)) return false;
+    if (tp_line[0] == 't' || tp_line[0] == 'T') return true;
+    if (tp_line[0] == 'f' || tp_line[0] == 'F') return false;
+    return strcmp(tp_line, "1") == 0;
+}
+
+static char *tp_read_string(void) {
+    if (!tp_read_line(tp_line, TP_LINE_MAX)) {
+        char *e = (char *)malloc(1);
+        e[0] = '\0';
+        return e;
+    }
+    size_t n = strlen(tp_line);
+    char *out = (char *)malloc(n + 1);
+    memcpy(out, tp_line, n + 1);
+    return out;
+}
+
+static int *tp_parse_int_array(const char *s, int *out_len) {
+    *out_len = 0;
+    int *buf = (int *)malloc(sizeof(int) * TP_NODE_MAX);
+    int n = 0;
+    char tok[64];
+    while (n < TP_NODE_MAX && tp_next_token(&s, tok, (int)sizeof(tok))) {
+        if (tp_is_null_token(tok)) continue;
+        buf[n++] = (int)strtol(tok, NULL, 10);
+    }
+    *out_len = n;
+    return buf;
+}
+
+static int *tp_read_int_array(int *out_len) {
+    if (!tp_read_line(tp_line, TP_LINE_MAX)) { *out_len = 0; return NULL; }
+    return tp_parse_int_array(tp_line, out_len);
+}
+
+static double *tp_read_double_array(int *out_len) {
+    if (!tp_read_line(tp_line, TP_LINE_MAX)) { *out_len = 0; return NULL; }
+    const char *s = tp_line;
+    double *buf = (double *)malloc(sizeof(double) * TP_NODE_MAX);
+    int n = 0;
+    char tok[64];
+    while (n < TP_NODE_MAX && tp_next_token(&s, tok, (int)sizeof(tok))) {
+        buf[n++] = strtod(tok, NULL);
+    }
+    *out_len = n;
+    return buf;
+}
+
+/* Rows until a blank line or EOF (each row: space-separated ints). */
+static int **tp_read_int_matrix(int *out_rows, int **out_cols) {
+    int **rows = (int **)malloc(sizeof(int *) * TP_NODE_MAX);
+    int *cols = (int *)malloc(sizeof(int) * TP_NODE_MAX);
+    int r = 0;
+    while (r < TP_NODE_MAX && tp_read_line(tp_line, TP_LINE_MAX)) {
+        const char *s = tp_line;
+        while (*s && isspace((unsigned char)*s)) s++;
+        if (!*s) break; /* blank line ends the matrix argument */
+        int len = 0;
+        rows[r] = tp_parse_int_array(tp_line, &len);
+        cols[r] = len;
+        r++;
+    }
+    *out_rows = r;
+    *out_cols = cols;
+    return rows;
+}
+
+static struct TreeNode *tp_find_node(struct TreeNode *root, int val) {
+    if (!root) return NULL;
+    if (root->val == val) return root;
+    struct TreeNode *L = tp_find_node(root->left, val);
+    if (L) return L;
+    return tp_find_node(root->right, val);
+}
+
+static void tp_print_string(const char *s) {
+    if (!s) { printf("NULL"); return; }
+    fputs(s, stdout);
+}
+
+static void tp_print_int_array(int *a, int n) {
+    for (int i = 0; i < n; i++) {
+        if (i) putchar(' ');
+        printf("%d", a[i]);
+    }
+}
+
+static void tp_print_double_array(double *a, int n) {
+    for (int i = 0; i < n; i++) {
+        if (i) putchar(' ');
+        printf("%.10g", a[i]);
+    }
+}
+
+static void tp_print_string_array(char **a, int n) {
+    for (int i = 0; i < n; i++) {
+        if (i) putchar(' ');
+        tp_print_string(a ? a[i] : NULL);
+    }
+}
+
+static void tp_print_int_matrix(int **a, int rows, int *cols) {
+    for (int i = 0; i < rows; i++) {
+        if (i) putchar('\n');
+        tp_print_int_array(a ? a[i] : NULL, cols ? cols[i] : 0);
+    }
+}
+
+static void tp_print_string_matrix(char ***a, int rows, int *cols) {
+    for (int r = 0; r < rows; r++) {
+        if (r) putchar('\n');
+        int cmax = cols ? cols[r] : 0;
+        for (int c = 0; c < cmax; c++) {
+            if (c) putchar(' ');
+            tp_print_string(a && a[r] ? a[r][c] : NULL);
+        }
+    }
+}
+
+static void tp_print_tree(struct TreeNode *root) {
+    if (!root) return;
+    struct TreeNode **q = (struct TreeNode **)malloc(sizeof(struct TreeNode *) * TP_NODE_MAX);
+    int *out_vals = (int *)malloc(sizeof(int) * TP_NODE_MAX);
+    int *out_null = (int *)malloc(sizeof(int) * TP_NODE_MAX);
+    int qh = 0, qt = 0, on = 0;
+    q[qt++] = root;
+    while (qh < qt) {
+        struct TreeNode *n = q[qh++];
+        if (!n) {
+            out_vals[on] = 0; out_null[on] = 1; on++;
+        } else {
+            out_vals[on] = n->val; out_null[on] = 0; on++;
+            if (qt < TP_NODE_MAX - 2) { q[qt++] = n->left; q[qt++] = n->right; }
+        }
+    }
+    while (on > 0 && out_null[on - 1]) on--;
+    for (int i = 0; i < on; i++) {
+        if (i) putchar(' ');
+        if (out_null[i]) printf("NULL");
+        else printf("%d", out_vals[i]);
+    }
+    free(q); free(out_vals); free(out_null);
+}
+
+'''
+
+
+def _solution_stub(fn: str, sig: str, comment: str, mode: str) -> str:
+    """Emit solution function stub(s) the student fills in."""
+    if mode == "serialize" or fn == "serialize":
         return (
-            "/* TreeNode 由判题环境提供 */\n"
+            "/* ===== 解题区：实现 serialize / deserialize ===== */\n"
             "char* serialize(struct TreeNode* root) {\n"
-            "    // 序列化\n"
+            "    // 序列化为字符串\n"
+            "    (void)root;\n"
             "    return NULL;\n"
             "}\n\n"
             "struct TreeNode* deserialize(char* data) {\n"
-            "    // 反序列化\n"
+            "    // 从字符串还原\n"
+            "    (void)data;\n"
             "    return NULL;\n"
             "}\n"
         )
 
     params, ret_c, ret_kind = _parse_sig(sig)
     c_params: list[str] = []
+    unused: list[str] = []
     for name, c_ty, kind in params:
         c_params.append(f"{c_ty} {name}")
+        unused.append(name)
         if kind in ("int_array", "double_array", "string_array"):
             c_params.append(f"int {name}Size")
+            unused.append(f"{name}Size")
         elif kind in ("int_matrix", "string_matrix"):
             c_params.append(f"int {name}Size")
             c_params.append(f"int* {name}ColSize")
+            unused.append(f"{name}Size")
+            unused.append(f"{name}ColSize")
 
-    out_notes: list[str] = []
+    notes: list[str] = []
     if ret_kind in ("int_array", "double_array", "string_array"):
         c_params.append("int* returnSize")
-        out_notes.append("返回的数组需 malloc；通过 returnSize 写出长度。")
+        unused.append("returnSize")
+        notes.append("/* 返回数组需 malloc；通过 returnSize 写出长度 */")
     elif ret_kind in ("int_matrix", "string_matrix"):
         c_params.append("int* returnSize")
         c_params.append("int** returnColumnSizes")
-        out_notes.append("返回的二维数组需 malloc；returnSize 为行数，returnColumnSizes 为每行长度。")
+        unused.append("returnSize")
+        unused.append("returnColumnSizes")
+        notes.append("/* 返回二维数组需 malloc；returnSize 行数，returnColumnSizes 每行长度 */")
     elif ret_kind == "optional_int":
-        out_notes.append("无结果时返回 NULL；有结果时返回 malloc 的单个 int。")
+        notes.append("/* 无结果返回 NULL；有结果返回 malloc 的单个 int */")
     elif ret_kind == "string":
-        out_notes.append("返回的字符串需 malloc（或返回静态/字面量时请确保生命周期足够）。")
+        notes.append("/* 返回字符串需 malloc（或保证生命周期足够） */")
 
-    needs_stdbool = ret_kind == "bool" or any(k == "bool" for _n, _c, k in params)
-    headers = ["/* TreeNode 由判题环境提供：", " * struct TreeNode { int val; struct TreeNode *left; struct TreeNode *right; };", " */"]
-    if needs_stdbool:
-        headers.insert(0, "#include <stdbool.h>")
-    for note in out_notes:
-        headers.append(f"/* {note} */")
-
-    body_lines = [f"    // {comment}"]
+    body = [f"    // {comment}"]
+    for u in unused:
+        body.append(f"    (void){u};")
     if ret_kind == "bool":
-        body_lines.append("    return false;")
+        body.append("    return false;")
     elif ret_kind in ("int", "float"):
-        body_lines.append("    return 0;")
-    elif ret_kind == "tree":
-        body_lines.append("    return NULL;")
-    elif ret_kind == "optional_int":
-        body_lines.append("    return NULL;")
-    elif ret_kind == "string":
-        body_lines.append("    return NULL;")
+        body.append("    return 0;")
+    elif ret_kind in ("tree", "optional_int", "string"):
+        body.append("    return NULL;")
     elif ret_kind in ("int_array", "double_array", "string_array"):
-        body_lines.append("    *returnSize = 0;")
-        body_lines.append("    return NULL;")
+        body.append("    *returnSize = 0;")
+        body.append("    return NULL;")
     elif ret_kind in ("int_matrix", "string_matrix"):
-        body_lines.append("    *returnSize = 0;")
-        body_lines.append("    return NULL;")
+        body.append("    *returnSize = 0;")
+        body.append("    return NULL;")
     else:
-        body_lines.append("    return 0;")
+        body.append("    return 0;")
 
+    lines = ["/* ===== 解题区：实现下方函数 ===== */"]
+    lines.extend(notes)
     proto = f"{ret_c} {fn}({', '.join(c_params)})"
-    return "\n".join(headers) + "\n" + proto + " {\n" + "\n".join(body_lines) + "\n}\n"
+    lines.append(proto + " {")
+    lines.extend(body)
+    lines.append("}")
+    return "\n".join(lines) + "\n"
 
 
-DEFAULT_CONSTRAINTS = [
-    "节点数目范围见题面；请注意空树与单节点边界",
-    "如无特别说明，节点值范围为合理整数",
-]
+def _emit_read_param(name: str, kind: str) -> tuple[list[str], list[str]]:
+    """Return (decl_lines, call_arg_exprs) for reading one ABI param from stdin."""
+    decls: list[str] = []
+    args: list[str] = []
+    if kind == "tree":
+        decls.append(f"    struct TreeNode* {name} = tp_read_tree();")
+        args.append(name)
+    elif kind == "int":
+        decls.append(f"    int {name} = tp_read_int();")
+        args.append(name)
+    elif kind == "float":
+        decls.append(f"    double {name} = tp_read_double();")
+        args.append(name)
+    elif kind == "bool":
+        decls.append(f"    bool {name} = tp_read_bool();")
+        args.append(name)
+    elif kind == "string":
+        decls.append(f"    char* {name} = tp_read_string();")
+        args.append(name)
+    elif kind == "int_array":
+        decls.append(f"    int {name}Size = 0;")
+        decls.append(f"    int* {name} = tp_read_int_array(&{name}Size);")
+        args.extend([name, f"{name}Size"])
+    elif kind == "double_array":
+        decls.append(f"    int {name}Size = 0;")
+        decls.append(f"    double* {name} = tp_read_double_array(&{name}Size);")
+        args.extend([name, f"{name}Size"])
+    elif kind == "int_matrix":
+        decls.append(f"    int {name}Size = 0;")
+        decls.append(f"    int* {name}ColSize = NULL;")
+        decls.append(f"    int** {name} = tp_read_int_matrix(&{name}Size, &{name}ColSize);")
+        args.extend([name, f"{name}Size", f"{name}ColSize"])
+    else:
+        decls.append(f"    /* unsupported kind {kind} for {name} */")
+        args.append("0")
+    return decls, args
+
+
+def _emit_main(fn: str, sig: str, mode: str) -> str:
+    """Emit main() that reads stdin per ABI and prints the answer."""
+    if mode == "serialize" or fn == "serialize":
+        return (
+            "int main(void) {\n"
+            "    struct TreeNode* root = tp_read_tree();\n"
+            "    char* s = serialize(root);\n"
+            "    struct TreeNode* back = deserialize(s);\n"
+            "    tp_print_tree(back);\n"
+            "    putchar('\\n');\n"
+            "    return 0;\n"
+            "}\n"
+        )
+
+    params, _ret_c, ret_kind = _parse_sig(sig)
+    lines = ["int main(void) {"]
+
+    if mode == "lca":
+        # stdin: tree, pVal, qVal — find nodes then call
+        lines.append("    struct TreeNode* root = tp_read_tree();")
+        lines.append("    int pVal = tp_read_int();")
+        lines.append("    int qVal = tp_read_int();")
+        lines.append("    struct TreeNode* p = tp_find_node(root, pVal);")
+        lines.append("    struct TreeNode* q = tp_find_node(root, qVal);")
+        lines.append(f"    struct TreeNode* res = {fn}(root, p, q);")
+        lines.append('    if (res) printf("%d\\n", res->val); else printf("NULL\\n");')
+        lines.append("    return 0;")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+    call_args: list[str] = []
+    for name, _c_ty, kind in params:
+        decls, args = _emit_read_param(name, kind)
+        lines.extend(decls)
+        call_args.extend(args)
+
+    if ret_kind in ("int_array", "double_array", "string_array"):
+        lines.append("    int returnSize = 0;")
+        call_args.append("&returnSize")
+        decl = {
+            "int_array": f"    int* res = {fn}({', '.join(call_args)});",
+            "double_array": f"    double* res = {fn}({', '.join(call_args)});",
+            "string_array": f"    char** res = {fn}({', '.join(call_args)});",
+        }[ret_kind]
+        lines.append(decl)
+        printer = {
+            "int_array": "tp_print_int_array(res, returnSize);",
+            "double_array": "tp_print_double_array(res, returnSize);",
+            "string_array": "tp_print_string_array(res, returnSize);",
+        }[ret_kind]
+        lines.append(f"    {printer}")
+        lines.append("    putchar('\\n');")
+    elif ret_kind in ("int_matrix", "string_matrix"):
+        lines.append("    int returnSize = 0;")
+        lines.append("    int* returnColumnSizes = NULL;")
+        call_args.extend(["&returnSize", "&returnColumnSizes"])
+        if ret_kind == "int_matrix":
+            lines.append(f"    int** res = {fn}({', '.join(call_args)});")
+            lines.append("    tp_print_int_matrix(res, returnSize, returnColumnSizes);")
+        else:
+            lines.append(f"    char*** res = {fn}({', '.join(call_args)});")
+            lines.append("    tp_print_string_matrix(res, returnSize, returnColumnSizes);")
+        lines.append("    putchar('\\n');")
+    elif ret_kind == "tree" or mode in ("tree_return", "trees_return", "raw_tree_return"):
+        lines.append(f"    struct TreeNode* res = {fn}({', '.join(call_args)});")
+        lines.append("    tp_print_tree(res);")
+        lines.append("    putchar('\\n');")
+    elif ret_kind == "bool":
+        lines.append(f"    bool res = {fn}({', '.join(call_args)});")
+        lines.append('    printf(res ? "true\\n" : "false\\n");')
+    elif ret_kind == "int":
+        lines.append(f"    int res = {fn}({', '.join(call_args)});")
+        lines.append('    printf("%d\\n", res);')
+    elif ret_kind == "float":
+        lines.append(f"    double res = {fn}({', '.join(call_args)});")
+        lines.append('    printf("%.10g\\n", res);')
+    elif ret_kind == "string":
+        lines.append(f"    char* res = {fn}({', '.join(call_args)});")
+        lines.append("    tp_print_string(res);")
+        lines.append("    putchar('\\n');")
+    elif ret_kind == "optional_int":
+        lines.append(f"    int* res = {fn}({', '.join(call_args)});")
+        lines.append('    if (res) printf("%d\\n", *res); else printf("NULL\\n");')
+    else:
+        lines.append(f"    /* unsupported return */ (void){fn};")
+        lines.append('    printf("NULL\\n");')
+
+    lines.append("    return 0;")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def starter(fn: str, sig: str, comment: str, mode: str = "value") -> str:
+    """Editor starts empty — I/O / full-program rules live in the statement only."""
+    del fn, sig, comment, mode  # kept for call-site compatibility
+    return ""
+
 
 
 # ── Reference solutions ───────────────────────────────────────────────────────
@@ -1666,7 +2137,7 @@ def P(
         "examples": examples,
         "constraints": constraints or DEFAULT_CONSTRAINTS,
         "functionName": fn_name,
-        "starterCode": starter(fn_name, sig, comment),
+        "starterCode": starter(fn_name, sig, comment, mode),
         "judgeMode": mode,
         "cAbi": (
             {"params": [], "returnKind": "serialize"}
@@ -2411,6 +2882,15 @@ def build_catalog() -> list[ProblemDef]:
 
 
 def extend_catalog(C: list[ProblemDef]) -> list[ProblemDef]:
+    # Import lazily so this file remains runnable as a script.
+    import sys
+    from pathlib import Path as _Path
+
+    _scripts = str(_Path(__file__).resolve().parent)
+    if _scripts not in sys.path:
+        sys.path.insert(0, _scripts)
+    from ds_extra import add_ds_problems
+
     # ========== 4. BST (13) ==========
     C += [
         P(
@@ -2880,21 +3360,11 @@ def extend_catalog(C: list[ProblemDef]) -> list[ProblemDef]:
 
             p["ref"] = flatten_ref
 
-    # Fix serialize starter (C codec pair)
+    # Fix serialize starter (full program + codec pair)
     for p in C:
         if p["id"] == "serialize":
             p["cAbi"] = {"params": [{"name": "root", "kind": "tree"}], "returnKind": "serialize"}
-            p["starterCode"] = (
-                "/* TreeNode 由判题环境提供 */\n"
-                "char* serialize(struct TreeNode* root) {\n"
-                "    // 序列化为字符串\n"
-                "    return NULL;\n"
-                "}\n\n"
-                "struct TreeNode* deserialize(char* data) {\n"
-                "    // 从字符串还原\n"
-                "    return NULL;\n"
-                "}\n"
-            )
+            p["starterCode"] = starter("serialize", "(root: Optional[TreeNode]) -> str", "序列化", "serialize")
 
     # ========== 6. LCA (12) ==========
     C += [
@@ -3559,6 +4029,10 @@ def extend_catalog(C: list[ProblemDef]) -> list[ProblemDef]:
         ),
     ]
 
+    C += add_ds_problems(P, T)
+    from course_extra import add_course_problems
+
+    C += add_course_problems(P, T)
     return C
 
 
@@ -3570,7 +4044,7 @@ def materialize(prob: ProblemDef) -> dict:
         if isinstance(exp, float):
             exp = float(exp)
         entry = {
-            "inputLabel": t["inputLabel"],
+            "inputLabel": fmt_io_input_label(t["args"]),
             "args": t["args"],
             "expected": exp,
         }
@@ -3580,14 +4054,44 @@ def materialize(prob: ProblemDef) -> dict:
             entry["hint"] = t["hint"]
         tests.append(entry)
 
-    # refresh example outputs from first sample when possible
-    examples = prob["examples"]
+    # Rebuild examples from sample tests in the simplified I/O dialect.
+    old_examples = prob.get("examples") or []
+    examples = []
+    sample_i = 0
+    for t in tests:
+        if not t.get("sample"):
+            continue
+        ex = {
+            "input": fmt_io_example_input(t["args"]),
+            "output": fmt_io_value(t["expected"]),
+        }
+        if sample_i < len(old_examples) and old_examples[sample_i].get("explanation"):
+            ex["explanation"] = old_examples[sample_i]["explanation"]
+        examples.append(ex)
+        sample_i += 1
+        if len(examples) >= 2:
+            break
+    if not examples and old_examples:
+        # Fallback: at least keep one converted placeholder
+        examples = [
+            {
+                "input": fmt_io_example_input(tests[0]["args"]) if tests else "",
+                "output": fmt_io_value(tests[0]["expected"]) if tests else "",
+            }
+        ]
+
+    statement = prob["statement"].rstrip()
+    # Drop any previous I/O appendix, then attach the current note.
+    marker = "【编写说明】"
+    if marker in statement:
+        statement = statement.split(marker, 1)[0].rstrip()
+    statement = statement + "\n\n" + IO_NOTE
     out = {
         "id": prob["id"],
         "title": prob["title"],
         "topic": prob["topic"],
         "difficulty": prob["difficulty"],
-        "statement": prob["statement"],
+        "statement": statement,
         "examples": examples,
         "constraints": prob["constraints"],
         "functionName": prob["functionName"],
@@ -3595,7 +4099,7 @@ def materialize(prob: ProblemDef) -> dict:
         "judgeMode": prob["judgeMode"],
         "cAbi": prob.get("cAbi")
         or (
-            {"params": [], "returnKind": "serialize"}
+            {"params": [{"name": "root", "kind": "tree"}], "returnKind": "serialize"}
             if prob["judgeMode"] == "serialize"
             else {"params": [{"name": "root", "kind": "tree"}], "returnKind": "int"}
         ),
@@ -3607,14 +4111,30 @@ def materialize(prob: ProblemDef) -> dict:
 
 
 TOPICS = [
-    ("traversal", "遍历与序列", "前序 / 中序 / 后序与序列巩固"),
-    ("basics", "二叉树基础属性", "深度、对称、翻转、合并等"),
-    ("path", "路径与递归", "路径和、好节点、祖先差等"),
-    ("bst", "二叉搜索树 BST", "验证、搜索、插入删除、第 K 等"),
-    ("construct", "构造与序列化", "由遍历还原、编解码、展开"),
-    ("lca", "最近公共祖先与祖先关系", "LCA、距离、方向、堂兄弟"),
-    ("levelview", "层序与视图", "层序、锯齿、左右视图、垂直"),
-    ("advanced", "进阶 / 综合", "最大路径和、树 DP、翻转等价等"),
+    ("traversal", "树·遍历与序列", "前序 / 中序 / 后序与序列巩固"),
+    ("basics", "树·基础属性", "深度、对称、翻转、合并等"),
+    ("path", "树·路径与递归", "路径和、好节点、祖先差等"),
+    ("bst", "树·二叉搜索树", "验证、搜索、插入删除、第 K、平衡"),
+    ("construct", "树·构造与序列化", "由遍历还原、编解码、展开"),
+    ("lca", "树·最近公共祖先", "LCA、距离、方向、堂兄弟"),
+    ("levelview", "树·层序与视图", "层序、锯齿、左右视图、垂直"),
+    ("advanced", "树·进阶综合", "最大路径和、树 DP、翻转等价等"),
+    ("arrays", "数组与列表", "双指针、前缀、原地修改、经典扫描"),
+    ("stack", "栈", "括号、单调栈、表达式与直方图"),
+    ("queue", "队列", "滑窗、模拟、循环队列与调度"),
+    ("linkedlist", "链表", "反转、合并、环、双指针技巧"),
+    ("hash", "哈希表", "计数、前缀和、映射与去重"),
+    ("heap", "堆与优先队列", "Top-K、多路归并、调度"),
+    ("graph", "图论基础", "BFS/DFS、最短路、连通性、网格"),
+    ("sorting", "排序与查找", "二分、区间、基础排序"),
+    ("sa_intro", "课·导论与ADT", "对齐 CH0/CH1：查找、索引、ADT 语义"),
+    ("sa_analysis", "课·算法分析", "对齐 CH2：渐近阶、步数、最大子段和"),
+    ("sa_linear", "课·线性表", "对齐 CH3：顺序表/链表/游标/双向"),
+    ("sa_stackq", "课·栈与队列", "对齐 CH4：括号、后缀、循环队列"),
+    ("sa_string", "课·串与匹配", "对齐 CH5：基本运算、朴素/KMP"),
+    ("sa_tree", "课·树与查找树", "对齐 CH6：完全树、BST、AVL、Huffman"),
+    ("sa_graph", "课·图算法", "对齐 CH7：拓扑、Dijkstra、MST"),
+    ("sa_params", "课·引用与传参", "对齐《引用和参数传递》"),
 ]
 
 
@@ -3670,8 +4190,11 @@ def main():
     for tid, name, _ in TOPICS:
         print(f"  {tid} ({name}): {len(by_topic[tid])}")
     print("total", total)
-    if total != 100:
-        raise SystemExit(f"expected 100 problems, got {total}")
+    if total < 100:
+        raise SystemExit(f"expected at least 100 problems, got {total}")
+    orphan = [p["id"] for p in materialized if p["topic"] not in by_topic]
+    if orphan:
+        raise SystemExit(f"problems with unknown topic: {orphan[:5]}")
 
     cat_dir = OUT / "categories"
     cat_dir.mkdir(parents=True, exist_ok=True)
