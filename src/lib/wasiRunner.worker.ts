@@ -15,8 +15,7 @@ export type WasRunResponse =
   | { ok: true; stdout: string; stderr: string }
   | { ok: false; error: string }
 
-export const MEMORY_EXCEEDED_MESSAGE = '内存超限'
-export const STDOUT_EXCEEDED_MESSAGE = '输出超限（stdout 过大）'
+import { MEMORY_EXCEEDED_MESSAGE, STDOUT_EXCEEDED_MESSAGE } from './limits'
 
 const workerScope = self as DedicatedWorkerGlobalScope
 

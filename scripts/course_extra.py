@@ -1391,7 +1391,7 @@ def add_course_problems(P: Callable, T: Callable) -> list[dict]:
             "完全二叉树左孩子",
             "sa_tree",
             "简单",
-            "【CH6】总结点 n、下标 i（1-based），返回左孩子下标；无则 0。",
+            "【CH6】依次输入下标 i（1-based）和总结点数 n，返回左孩子下标；无则 0。",
             [{"input": "3\n7", "output": "6"}],
             "completeLeft",
             "(i: int, n: int) -> int",
@@ -1555,15 +1555,15 @@ def add_course_problems(P: Callable, T: Callable) -> list[dict]:
             u, v = a, b
             g[u].append(v)
             indeg[v] += 1
-        q = deque(i for i in range(n) if indeg[i] == 0)
+        q = [i for i in range(n) if indeg[i] == 0]
         out = []
         while q:
-            u = q.popleft()
+            u = heappop(q)
             out.append(u)
             for v in sorted(g[u]):
                 indeg[v] -= 1
                 if indeg[v] == 0:
-                    q.append(v)
+                    heappush(q, v)
         return out if len(out) == n else []
 
     def ref_dijkstra(n, edges, s):
@@ -1702,6 +1702,7 @@ def add_course_problems(P: Callable, T: Callable) -> list[dict]:
             [
                 T("DAG", [4, [[0, 1], [0, 2], [1, 3], [2, 3]]], True),
                 T("环", [2, [[0, 1], [1, 0]]], True),
+                T("新解锁顶点优先", [4, [[0, 1], [1, 3]]]),
                 T("单", [1, []]),
             ],
             constraints=COURSE_CONSTRAINTS,
@@ -1749,7 +1750,7 @@ def add_course_problems(P: Callable, T: Callable) -> list[dict]:
             "Kruskal 最小生成树权",
             "sa_graph",
             "中等",
-            "【CH7 Kruskal】同上，Kruskal 求 MST 总权。",
+            "【CH7 Kruskal】输入顶点数 n 和无向边 u v w。用 Kruskal 求最小生成树总权，图不连通时输出 −1。",
             [{"input": "4\n0 1 1\n0 2 4\n1 2 2\n1 3 6\n2 3 3\n", "output": "6"}],
             "kruskalMST",
             "(n: int, edges: List[List[int]]) -> int",
@@ -1971,7 +1972,7 @@ def add_course_problems(P: Callable, T: Callable) -> list[dict]:
             "引用不可重绑定（哨兵）",
             "sa_params",
             "简单",
-            "【课件】引用初始化后不能改绑。本题无定输出 1 表示该性质成立（无输入）。输入任意一行整数忽略，输出 1。",
+            "【课件】引用初始化后不能改绑。输入一个整数作为初始值。若给引用赋值只会改变原对象的值而不会改绑，输出 1，否则输出 0。",
             [{"input": "0", "output": "1"}],
             "refNoRebind",
             "(x: int) -> int",

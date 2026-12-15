@@ -244,7 +244,7 @@ def add_ds_problems(P: Callable, T: Callable) -> list[dict]:
 
     # ── refs: queue ──────────────────────────────────────────────────────────
     def ref_recent_counter(times):
-        # process queries: for each t, count how many in (t-3000, t]
+        # process queries: for each t, count how many in [t-3000, t]
         q = deque()
         out = []
         for t in times:
@@ -509,7 +509,7 @@ def add_ds_problems(P: Callable, T: Callable) -> list[dict]:
         for i, x in enumerate(a[:k]):
             heappush(h, (x + b[0], i, 0))
         out = []
-        while h and len(out) < k:
+        while h and len(out) < 2*k:
             s, i, j = heappop(h)
             out.extend([a[i], b[j]])
             if j + 1 < len(b):
@@ -1234,7 +1234,7 @@ def add_ds_problems(P: Callable, T: Callable) -> list[dict]:
             "最近请求次数",
             "queue",
             "简单",
-            "按时间顺序给出请求时刻，对每个 t 返回 (t-3000, t] 内的请求数。",
+            "按时间顺序给出请求时刻，对每个 t 返回 [t-3000, t] 内的请求数。",
             [{"input": "1 100 3001 3002", "output": "1 2 3 3"}],
             "recentCounter",
             "(times: List[int]) -> List[int]",
@@ -1606,7 +1606,7 @@ def add_ds_problems(P: Callable, T: Callable) -> list[dict]:
             "前 K 个高频元素",
             "hash",
             "中等",
-            "返回出现频率前 k 高的元素（顺序按频率，频率同按值稳定于 Counter）。",
+            "返回出现频率前 k 高的元素（频率降序，频率相同按首次出现的先后顺序）。",
             [{"input": "1 1 1 2 2 3\n2", "output": "1 2"}],
             "topKFrequent",
             "(nums: List[int], k: int) -> List[int]",
@@ -1800,7 +1800,7 @@ def add_ds_problems(P: Callable, T: Callable) -> list[dict]:
             "查找和最小的 K 对数字",
             "heap",
             "中等",
-            "两个升序数组，返回 k 个数对 (u,v) 的扁平序列 u v u v…（按和升序）。",
+            "两个升序数组，返回 k 个数对 (u,v) 的扁平序列 u v u v…（按和升序，和相同按两个下标的字典序，数对不足 k 时全部输出）。",
             [{"input": "1 7 11\n2 4 6\n3", "output": "1 2 1 4 1 6"}],
             "kSmallestPairs",
             "(nums1: List[int], nums2: List[int], k: int) -> List[int]",

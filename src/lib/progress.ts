@@ -1,24 +1,41 @@
-const KEY = 'tree-practice:solved'
+import { PROBLEMS } from '../data/problems'
 
-export function loadSolved(): Set<string> {
+const memory = new Map<string, string>()
+const ids = new Set(PROBLEMS.map((p) => p.id))
+
+export function read(key: string, fallback = '') {
+  if (memory.has(key)) return memory.get(key)!
   try {
-    const raw = localStorage.getItem(KEY)
-    if (!raw) return new Set()
-    const arr = JSON.parse(raw) as unknown
-    if (!Array.isArray(arr)) return new Set()
-    return new Set(arr.filter((x): x is string => typeof x === 'string'))
+    return localStorage.getItem('tree-practice:' + key) ?? fallback
   } catch {
-    return new Set()
+    return fallback
   }
 }
 
-export function markSolved(id: string): Set<string> {
-  const set = loadSolved()
-  set.add(id)
-  localStorage.setItem(KEY, JSON.stringify([...set]))
-  return set
+export function write(key: string, value: string) {
+  memory.set(key, value)
+  try {
+    localStorage.setItem('tree-practice:' + key, value)
+    return true
+  } catch {
+    return false
+  }
 }
 
-export function clearProgress(): void {
-  localStorage.removeItem(KEY)
+export function loadSet(key: string): Set<string> {
+  try {
+    const values = JSON.parse(read(key, '[]'))
+    if (Array.isArray(values)) return new Set(values.filter((id) => ids.has(id)))
+  } catch {
+    /* A corrupt key should not prevent opening the bank. */
+  }
+  return new Set()
+}
+
+export function updateSet(key: string, set: Set<string>, id: string, add: boolean) {
+  const next = new Set(set)
+  if (add) next.add(id)
+  else next.delete(id)
+  write(key, JSON.stringify([...next]))
+  return next
 }

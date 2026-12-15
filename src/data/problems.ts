@@ -22,6 +22,8 @@ import { PROBLEMS_SA_STACKQ } from './categories/sa_stackq'
 import { PROBLEMS_SA_STRING } from './categories/sa_string'
 import { PROBLEMS_SA_TREE } from './categories/sa_tree'
 import { PROBLEMS_SA_GRAPH } from './categories/sa_graph'
+import { PROBLEMS_SA_SORT } from './categories/sa_sort'
+import { PROBLEMS_SA_SEARCH } from './categories/sa_search'
 import { PROBLEMS_SA_PARAMS } from './categories/sa_params'
 
 export const TOPICS: Topic[] = [
@@ -48,6 +50,8 @@ export const TOPICS: Topic[] = [
   { id: 'sa_string', name: "课·串与匹配", blurb: "对齐 CH5：基本运算、朴素/KMP" },
   { id: 'sa_tree', name: "课·树与查找树", blurb: "对齐 CH6：完全树、BST、AVL、Huffman" },
   { id: 'sa_graph', name: "课·图算法", blurb: "对齐 CH7：拓扑、Dijkstra、MST" },
+  { id: 'sa_sort', name: "课·排序", blurb: "CH8 插入、希尔、交换、堆、归并与基数排序" },
+  { id: 'sa_search', name: "课·查找", blurb: "CH9 折半、分块、B 树、散列与 ASL" },
   { id: 'sa_params', name: "课·引用与传参", blurb: "对齐《引用和参数传递》" },
 ]
 
@@ -75,6 +79,8 @@ export const PROBLEMS: Problem[] = [
   ...PROBLEMS_SA_STRING,
   ...PROBLEMS_SA_TREE,
   ...PROBLEMS_SA_GRAPH,
+  ...PROBLEMS_SA_SORT,
+  ...PROBLEMS_SA_SEARCH,
   ...PROBLEMS_SA_PARAMS,
 ]
 

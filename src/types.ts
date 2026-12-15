@@ -24,6 +24,8 @@ export type TopicId =
   | 'sa_string'
   | 'sa_tree'
   | 'sa_graph'
+  | 'sa_sort'
+  | 'sa_search'
   | 'sa_params'
 
 /**
@@ -112,6 +114,16 @@ export interface Problem {
   /** Structured C ABI used to format stdin / starter main */
   cAbi: CAbi
   tests: TestCase[]
+  lesson?: {
+    source: string
+    input: string
+    output: string
+    rule: string
+    demo: string
+    trap: string
+    cost: string
+    solution: string
+  }
 }
 
 export interface CaseResult {

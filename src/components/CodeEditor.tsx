@@ -1,6 +1,9 @@
 import CodeMirror from '@uiw/react-codemirror'
+import { EditorView } from '@codemirror/view'
 import { cpp } from '@codemirror/lang-cpp'
 import { oneDark } from '@codemirror/theme-one-dark'
+
+const extensions = [cpp(), EditorView.lineWrapping]
 
 interface Props {
   value: string
@@ -15,7 +18,7 @@ export function CodeEditor({ value, onChange }: Props) {
         height="100%"
         style={{ height: '100%', minHeight: 0 }}
         theme={oneDark}
-        extensions={[cpp()]}
+        extensions={extensions}
         onChange={onChange}
         basicSetup={{
           lineNumbers: true,

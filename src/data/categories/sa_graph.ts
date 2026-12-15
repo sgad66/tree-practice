@@ -13,7 +13,7 @@ export const PROBLEMS_SA_GRAPH: Problem[] = [
     starterCode: "",
     judgeMode: "raw",
     cAbi: {"params": [{"name": "n", "kind": "int"}, {"name": "edges", "kind": "int_matrix"}], "returnKind": "int_array"},
-    tests: [{"inputLabel": "4 · 0 1 / 0 2 / 1 3 / 2 3", "args": [4, [[0, 1], [0, 2], [1, 3], [2, 3]]], "expected": [0, 1, 2, 3], "sample": true}, {"inputLabel": "2 · 0 1 / 1 0", "args": [2, [[0, 1], [1, 0]]], "expected": [], "sample": true}, {"inputLabel": "1 · (空)", "args": [1, []], "expected": [0]}],
+    tests: [{"inputLabel": "4 · 0 1 / 0 2 / 1 3 / 2 3", "args": [4, [[0, 1], [0, 2], [1, 3], [2, 3]]], "expected": [0, 1, 2, 3], "sample": true}, {"inputLabel": "2 · 0 1 / 1 0", "args": [2, [[0, 1], [1, 0]]], "expected": [], "sample": true}, {"inputLabel": "4 · 0 1 / 1 3", "args": [4, [[0, 1], [1, 3]]], "expected": [0, 1, 2, 3]}, {"inputLabel": "1 · (空)", "args": [1, []], "expected": [0]}],
   },
   {
     id: "sa-dijkstra-dist",
@@ -48,7 +48,7 @@ export const PROBLEMS_SA_GRAPH: Problem[] = [
     title: "Kruskal 最小生成树权",
     topic: "sa_graph",
     difficulty: "中等",
-    statement: "【CH7 Kruskal】同上，Kruskal 求 MST 总权。\n\n【编写说明】请编写完整 C 程序（含 main）。判题编译并运行你的整份程序：每个用例经 stdin 注入输入，比较 stdout 与期望。\n【输入格式】不要方括号与 JSON。每个参数占一行（二维数组见下）：\n- 树（层序）/ 一维数组：空格分隔的数字与 NULL（大小写均可），例如 `3 9 20 NULL NULL 15 7`；空树或空数组输出空行\n- 整数 / 浮点：一行一个数\n- 布尔：`1` / `0`（也接受 true/false）\n- 字符串：一行原文\n- 二维数组：每一行一组空格分隔数字，该参数结束后再给一个空行\n【输出格式】不要方括号与逗号：\n- 单值：一行（整数 / true/false / 字符串原文）\n- 一维序列或层序树：空格分隔（缺子用 NULL），或每值一行均可\n- 二维：每一行一组空格分隔数字\n判题会忽略行末空格与换行差异，按 token 比较。",
+    statement: "【CH7 Kruskal】输入顶点数 n 和无向边 u v w。用 Kruskal 求最小生成树总权，图不连通时输出 −1。\n\n【编写说明】请编写完整 C 程序（含 main）。判题编译并运行你的整份程序：每个用例经 stdin 注入输入，比较 stdout 与期望。\n【输入格式】不要方括号与 JSON。每个参数占一行（二维数组见下）：\n- 树（层序）/ 一维数组：空格分隔的数字与 NULL（大小写均可），例如 `3 9 20 NULL NULL 15 7`；空树或空数组输出空行\n- 整数 / 浮点：一行一个数\n- 布尔：`1` / `0`（也接受 true/false）\n- 字符串：一行原文\n- 二维数组：每一行一组空格分隔数字，该参数结束后再给一个空行\n【输出格式】不要方括号与逗号：\n- 单值：一行（整数 / true/false / 字符串原文）\n- 一维序列或层序树：空格分隔（缺子用 NULL），或每值一行均可\n- 二维：每一行一组空格分隔数字\n判题会忽略行末空格与换行差异，按 token 比较。",
     examples: [{"input": "4\n0 1 1\n0 2 4\n1 2 2\n1 3 6\n2 3 3", "output": "6"}, {"input": "3\n0 1 2\n1 2 2\n0 2 2", "output": "4"}],
     constraints: ["请编写完整 C 程序（含 main）；不要依赖判题替你写入口", "输入为数字与 NULL 的空格/换行分隔 token（无方括号）", "本题对齐《结构分析》课件相应章节；注意边界与课件术语"],
     functionName: "kruskalMST",

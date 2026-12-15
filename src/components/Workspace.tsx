@@ -1,278 +1,212 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { PROBLEMS, TOPICS, getProblem, topicCounts } from '../data/problems'
+import { useEffect, useRef, useState } from 'react'
 import type { Problem, RunResult } from '../types'
+import { treeTemplates } from '../data/treeTemplates'
+import { read, write } from '../lib/progress'
+import { chapter, numberOf, type Navigation } from '../lib/catalog'
+import { cancelActiveRun, runProblem } from '../lib/clangJudge'
 import { CodeEditor } from './CodeEditor'
+import { ProblemText } from './ProblemText'
 import { TestResults } from './TestResults'
-import {
-  runProblem,
-  preloadToolchain,
-  ensureToolchain,
-  cancelActiveRun,
-  PAGES_BUILD,
-} from '../lib/clangJudge'
-import { markSolved } from '../lib/progress'
+import { Icon } from './Icon'
 
-interface Props {
-  initialId?: string
-  solved: Set<string>
-  onSolved: (ids: Set<string>) => void
-  onBack: () => void
-}
+type Props = Navigation & { problem: Problem; list: Problem[]; onSolved: () => void }
+const basic =
+  '#include <stdio.h>\n#include <stdlib.h>\n\nint main(void) {\n    // 读取输入，计算并输出结果\n    return 0;\n}\n'
+const draftKey = (id: string, fn: boolean) => (fn ? 'draft:c:' : 'draft:c-blank:') + id
 
-/** Editor starts empty; I/O rules live in the problem statement only. */
-const EMPTY_STARTER = ''
-
-const draftKey = (id: string) => `tree-practice:draft:c-blank:${id}`
-
-function difficultyClass(d: Problem['difficulty']): string {
-  if (d === '简单') return 'badge badge--easy'
-  if (d === '中等') return 'badge badge--mid'
-  return 'badge badge--hard'
-}
-
-/** Keep the short problem lede above examples; tuck long I/O notes. */
-function splitStatement(text: string): { lede: string; ioNote: string } {
-  const marker = '【编写说明】'
-  const i = text.indexOf(marker)
-  if (i < 0) return { lede: text, ioNote: '' }
-  return {
-    lede: text.slice(0, i).trim(),
-    ioNote: text.slice(i).trim(),
+export default function Workspace(props: Props) {
+  const { problem: p, list, saved, toggle, dark, theme, solved } = props
+  const index = list.indexOf(p)
+  const groups = chapter(p.topic)
+  const [fn, setFn] = useState(() => !!treeTemplates[p.id] && read('mode') === 'fn')
+  const [mobile, setMobile] = useState(false)
+  function navigate(i: number) {
+    if (list[i]) location.hash = 'p/' + list[i].id
   }
-}
-
-export function Workspace({ initialId, solved, onSolved, onBack }: Props) {
-  const firstId = initialId ?? PROBLEMS[0]?.id ?? 'preorder'
-  const [activeId, setActiveId] = useState(firstId)
-  const problem = useMemo(() => getProblem(activeId) ?? PROBLEMS[0], [activeId])
-  const [code, setCode] = useState(EMPTY_STARTER)
-  const [result, setResult] = useState<RunResult | null>(null)
-  const [running, setRunning] = useState(false)
-  const [toolchainReady, setToolchainReady] = useState(false)
-  const [filterTopic, setFilterTopic] = useState<string>('all')
-  const counts = useMemo(() => topicCounts(), [])
-
-  const codeRef = useRef(code)
-  const problemRef = useRef(problem)
-  const resultRef = useRef(result)
-  codeRef.current = code
-  problemRef.current = problem
-  resultRef.current = result
-
-  useEffect(() => {
-    preloadToolchain()
-    ensureToolchain()
-      .then(() => setToolchainReady(true))
-      .catch(() => setToolchainReady(false))
-  }, [])
-
-  useEffect(() => {
-    const saved = localStorage.getItem(draftKey(problem.id))
-    // Treat whitespace-only as empty; never fall back to a prefilled template.
-    setCode(saved && saved.trim() ? saved : EMPTY_STARTER)
-    setResult(null)
-  }, [problem])
-
-  useEffect(() => {
-    localStorage.setItem(draftKey(problem.id), code)
-  }, [code, problem.id])
-
-  const submitGenRef = useRef(0)
-
-  async function handleSubmit(overrideCode?: string) {
-    // New submit cancels any in-flight judge (worker.terminate) so UI never sticks.
-    cancelActiveRun()
-    const gen = ++submitGenRef.current
-    const currentProblem = problemRef.current
-    const source = overrideCode ?? codeRef.current
-    setRunning(true)
-    setResult(null)
-    try {
-      const res = await runProblem(currentProblem, source)
-      if (gen !== submitGenRef.current) return
-      setResult(res)
-      if (res.ok) {
-        onSolved(markSolved(currentProblem.id))
-      }
-    } catch (e) {
-      if (gen !== submitGenRef.current) return
-      const msg = e instanceof Error ? e.message : String(e)
-      setResult({
-        ok: false,
-        compileError: msg,
-        cases: [],
-        passedCount: 0,
-        totalCount: currentProblem.tests.length,
-      })
-    } finally {
-      if (gen === submitGenRef.current) setRunning(false)
-    }
-  }
-
-  useEffect(() => {
-    const api = {
-      setCode: (next: string) => {
-        codeRef.current = next
-        setCode(next)
-      },
-      getCode: () => codeRef.current,
-      getResult: () => resultRef.current,
-      submit: (overrideCode?: string) => handleSubmit(overrideCode),
-    }
-    ;(window as unknown as { __treePractice?: typeof api }).__treePractice = api
-    return () => {
-      delete (window as unknown as { __treePractice?: typeof api }).__treePractice
-    }
-  })
-
-  function resetCode() {
-    setCode(EMPTY_STARTER)
-    localStorage.setItem(draftKey(problem.id), EMPTY_STARTER)
-    setResult(null)
-  }
-
-  const { lede, ioNote } = splitStatement(problem.statement)
-
   return (
     <div className="practice">
-      <header className="practice__top">
-        <div className="practice__top-left">
-          <button type="button" className="btn btn--quiet" onClick={onBack}>
-            ← 枝径
-          </button>
-          <span className="progress-pill">
-            进度 {solved.size}/{PROBLEMS.length}
-          </span>
+      <header className="workspaceHead">
+        <div className="left">
+          <a href="#bank" className="brand">
+            <Icon name="tree" />
+            枝径 TreePath
+          </a>
+          <a href="#bank" className="bankBack">
+            <Icon name="layers" />
+            题库
+          </a>
         </div>
-        <div className="progress-pill">
-          {toolchainReady ? `C 工具链就绪 · ${PAGES_BUILD}` : '正在加载 C 工具链…'}
+        <div className="stepper">
+          <button className="plain" disabled={!index} onClick={() => navigate(index - 1)} aria-label="上一题">
+            <Icon name="left" />
+            <span>上一题</span>
+          </button>
+          <select
+            aria-label="跳转题目"
+            value={p.id}
+            onChange={(e) => (location.hash = 'p/' + e.target.value)}
+          >
+            {list.map((item, i) => (
+              <option key={item.id} value={item.id}>
+                {p === item
+                  ? (groups ? groups + ' · ' : '') + '第 ' + (i + 1) + ' 题（共 ' + list.length + ' 题）'
+                  : numberOf(item) + ' ' + item.title}
+                {solved.has(item.id) ? ' ✓' : ''}
+              </option>
+            ))}
+          </select>
+          <button
+            className="plain"
+            disabled={index === list.length - 1}
+            onClick={() => navigate(index + 1)}
+            aria-label="下一题"
+          >
+            <span>下一题</span>
+            <Icon name="right" />
+          </button>
+        </div>
+        <div className="tools">
+          <button
+            className="ico"
+            aria-pressed={saved.has(p.id)}
+            aria-label={saved.has(p.id) ? '取消收藏' : '收藏本题'}
+            onClick={() => toggle(p.id)}
+          >
+            <Icon name="mark" />
+          </button>
+          <button className="ico" aria-label="切换主题" onClick={theme}>
+            <Icon name={dark ? 'sun' : 'moon'} />
+          </button>
+          <button className="primary mobileToggle" onClick={() => setMobile(!mobile)}>
+            {mobile ? '查看题目' : '写代码'}
+          </button>
+          <button className="primary desktopSubmit" type="submit" form="solution">
+            <Icon name="play" />
+            提交
+          </button>
         </div>
       </header>
+      <main className={'workspace ' + (mobile ? 'coding' : 'reading')}>
+        <ProblemText key={fn ? 'fn-text' : 'program-text'} p={p} fn={fn} />
+        <Editor
+          key={String(fn)}
+          {...props}
+          fn={fn}
+          changeMode={() => {
+            write('mode', fn ? 'full' : 'fn')
+            setFn(!fn)
+          }}
+        />
+      </main>
+    </div>
+  )
+}
 
-      <div className="practice__layout">
-        <aside className="sidebar">
-          <div className="sidebar__filters">
-            <button
-              type="button"
-              className={`filter-chip ${filterTopic === 'all' ? 'is-active' : ''}`}
-              onClick={() => setFilterTopic('all')}
-            >
-              全部 {PROBLEMS.length}
-            </button>
-            {TOPICS.map((t) => (
-              <button
-                type="button"
-                key={t.id}
-                className={`filter-chip ${filterTopic === t.id ? 'is-active' : ''}`}
-                onClick={() => setFilterTopic(t.id)}
-              >
-                {t.name} {counts[t.id] ?? 0}
-              </button>
-            ))}
-          </div>
-          {TOPICS.filter((topic) => filterTopic === 'all' || filterTopic === topic.id).map(
-            (topic) => {
-              const list = PROBLEMS.filter((p) => p.topic === topic.id)
-              if (!list.length) return null
-              return (
-                <div className="sidebar__topic" key={topic.id}>
-                  <div className="sidebar__topic-name">
-                    {topic.name}
-                    <span className="sidebar__topic-count">{list.length}</span>
-                  </div>
-                  {list.map((p) => (
-                    <button
-                      type="button"
-                      key={p.id}
-                      className={`problem-link ${p.id === problem.id ? 'is-active' : ''}`}
-                      onClick={() => setActiveId(p.id)}
-                    >
-                      <span
-                        className={`dot ${solved.has(p.id) ? 'dot--done' : ''}`}
-                        aria-hidden
-                      />
-                      <span className="problem-link__title">{p.title}</span>
-                      <span className={difficultyClass(p.difficulty)}>
-                        {p.difficulty}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )
-            },
+function Editor({ problem: p, onSolved, fn, changeMode }: Props & { fn: boolean; changeMode: () => void }) {
+  const key = draftKey(p.id, fn)
+  const template = fn ? treeTemplates[p.id] : p.starterCode || basic
+  const [code, setCode] = useState(() => read(key, fn ? template : p.starterCode))
+  const [result, setResult] = useState<RunResult | null>(null)
+  const [running, setRunning] = useState(false)
+  const [sample, setSample] = useState(false)
+  const [notice, setNotice] = useState('')
+  const seq = useRef(0)
+  const results = useRef<HTMLDivElement>(null)
+  useEffect(
+    () => () => {
+      seq.current++
+      cancelActiveRun()
+    },
+    [],
+  )
+
+  function edit(next: string) {
+    if (next === code) return
+    if (running) {
+      seq.current++
+      cancelActiveRun()
+      setRunning(false)
+    }
+    setCode(next)
+    setResult(null)
+    setNotice(write(key, next) ? '草稿已保存' : '仅在本页保留草稿')
+  }
+  function replace(next: string) {
+    if (code === next || !code.trim() || window.confirm('将替换本题当前模式的草稿，是否继续？')) edit(next)
+  }
+  async function submit(onlySample: boolean) {
+    if (running) return
+    const generation = ++seq.current
+    setSample(onlySample)
+    setRunning(true)
+    setResult(null)
+    const tests = onlySample ? p.tests.filter((t) => t.sample) : p.tests
+    if (matchMedia('(max-width: 880px)').matches) results.current?.scrollIntoView({ block: 'start' })
+    try {
+      const res = await runProblem({ ...p, tests }, code, fn)
+      if (generation !== seq.current) return
+      setResult(res)
+      if (res.ok && !onlySample) onSolved()
+    } catch (error) {
+      if (generation === seq.current)
+        setResult({
+          ok: false,
+          compileError: String(error),
+          totalCount: tests.length,
+          passedCount: 0,
+          cases: [],
+        })
+    } finally {
+      if (generation === seq.current) setRunning(false)
+    }
+  }
+  return (
+    <div className="editorStack">
+      <form
+        id="solution"
+        className="panel editor"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void submit(false)
+        }}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            e.preventDefault()
+            void submit(false)
+          }
+        }}
+      >
+        <div className="toolbar">
+          <span className="language">
+            <Icon name="code" /> C 语言
+          </span>
+          {treeTemplates[p.id] && (
+            <select value={fn ? 'fn' : 'full'} onChange={changeMode} aria-label="编程模式">
+              <option value="full">完整程序</option>
+              <option value="fn">函数模式</option>
+            </select>
           )}
-        </aside>
-
-        <main className="workspace">
-          <section className="statement">
-            <h1>{problem.title}</h1>
-            <div className="statement__meta">
-              <span className={difficultyClass(problem.difficulty)}>
-                {problem.difficulty}
-              </span>
-              <span>
-                {TOPICS.find((t) => t.id === problem.topic)?.name}
-              </span>
-              <span className="statement__lang">C语言</span>
-            </div>
-            <p className="statement__body" style={{ whiteSpace: 'pre-wrap' }}>
-              {lede}
-            </p>
-            <p className="statement__io-callout">
-              请编写完整 C 程序（含 main）。输入为数字与 NULL（空格分隔，无方括号）；输出同理，多行亦可。
-            </p>
-            <h3>示例</h3>
-            {problem.examples.map((ex, i) => (
-              <div className="example" key={i}>
-                <div>输入：{ex.input}</div>
-                <div>输出：{ex.output}</div>
-                {ex.explanation && <div>说明：{ex.explanation}</div>}
-              </div>
-            ))}
-            {ioNote ? (
-              <details className="statement__constraints">
-                <summary>输入 / 输出格式</summary>
-                <p style={{ whiteSpace: 'pre-wrap' }}>{ioNote}</p>
-              </details>
-            ) : null}
-            <details className="statement__constraints">
-              <summary>约束</summary>
-              <ul>
-                {problem.constraints.map((c) => (
-                  <li key={c}>{c}</li>
-                ))}
-              </ul>
-            </details>
-          </section>
-
-          <section className="editor-pane" aria-label="代码编辑器">
-            <div className="editor-toolbar">
-              <span className="editor-toolbar__lang">
-                C · 完整程序 · {problem.functionName}
-              </span>
-              <div className="editor-toolbar__actions">
-                <button type="button" className="btn btn--quiet" onClick={resetCode}>
-                  重置代码
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--solid"
-                  onClick={() => void handleSubmit()}
-                  disabled={running || !toolchainReady}
-                >
-                  {running ? '运行中…' : '提交'}
-                </button>
-              </div>
-            </div>
-            <CodeEditor value={code} onChange={setCode} />
-          </section>
-
-          <TestResults
-            result={result}
-            running={running}
-            toolchainReady={toolchainReady}
-          />
-        </main>
+          <button type="button" onClick={() => replace(template)}>
+            <Icon name="file" />
+            模板
+          </button>
+          <small>{notice}</small>
+          <button type="button" title="恢复初始代码" onClick={() => replace(fn ? template : p.starterCode)}>
+            <Icon name="reset" />
+            重置
+          </button>
+        </div>
+        <CodeEditor value={code} onChange={edit} />
+        <div className="mobileBar">
+          <small>{notice}</small>
+          <button className="primary" disabled={running} type="submit">
+            <Icon name="play" />
+            提交
+          </button>
+        </div>
+      </form>
+      <div className="output" ref={results}>
+        <TestResults result={result} running={running} sample={sample} onSample={() => void submit(true)} />
       </div>
     </div>
   )

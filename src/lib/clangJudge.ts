@@ -1,16 +1,7 @@
-import type {
-  CParamKind,
-  JsonValue,
-  Problem,
-  RunResult,
-  CaseResult,
-} from '../types'
+import type { CParamKind, JsonValue, Problem, RunResult, CaseResult } from '../types'
 import { inferHint } from './hints'
 import type { WasRunRequest, WasRunResponse } from './wasiRunner.worker'
-import {
-  MEMORY_EXCEEDED_MESSAGE,
-  STDOUT_EXCEEDED_MESSAGE,
-} from './wasiRunner.worker'
+import { MEMORY_EXCEEDED_MESSAGE, STDOUT_EXCEEDED_MESSAGE } from './limits'
 
 type CompileFn = (job: {
   source: string
@@ -18,8 +9,7 @@ type CompileFn = (job: {
   flags: string[]
 }) => Promise<{ compileOutput: string; module: WebAssembly.Module | null }>
 
-const BROWSERCC_CDN =
-  'https://cdn.jsdelivr.net/npm/browsercc@0.1.1/dist/index.js'
+const BROWSERCC_CDN = 'https://cdn.jsdelivr.net/npm/browsercc@0.1.1/dist/index.js'
 
 /** Per test-case wall-time limit for WASI execution (ms). */
 export const RUN_TIMEOUT_MS = 2500
@@ -40,19 +30,17 @@ export const MAX_STDOUT_BYTES = 256 * 1024
 export const MAX_COMPILE_OUTPUT_CHARS = 8000
 
 export const TIMEOUT_MESSAGE = '运行超时（可能死循环）'
-export const EMPTY_SUBMIT_MESSAGE =
-  '提交内容为空：请编写完整 C 程序（含 main）。'
-export const MISSING_MAIN_MESSAGE =
-  '未找到 main 函数：请编写完整 C 程序（含 main）。'
+export const EMPTY_SUBMIT_MESSAGE = '提交内容为空：请编写完整 C 程序（含 main）。'
+export const MISSING_MAIN_MESSAGE = '未找到 main 函数：请编写完整 C 程序（含 main）。'
 export const COMPILE_TIMEOUT_MESSAGE = '编译超时：请简化代码后重试。'
-export const TOOLCHAIN_TIMEOUT_MESSAGE =
-  '工具链加载超时：请检查网络后刷新重试。'
+export const TOOLCHAIN_TIMEOUT_MESSAGE = '工具链加载超时：请检查网络后刷新重试。'
 export const CANCELLED_MESSAGE = '已取消：检测到新的提交。'
 export { MEMORY_EXCEEDED_MESSAGE, STDOUT_EXCEEDED_MESSAGE }
 
 let compilePromise: Promise<CompileFn> | null = null
-let toolchainReady = false
-let warmed = false
+// Reuse the most recent successful compilation, never a running WASI instance.
+// Function mode embeds its test cases in source, so different suites won't collide.
+let lastBuild: { source: string; module: WebAssembly.Module } | undefined
 
 /** Monotonic generation so a newer submit cancels in-flight work. */
 let activeRunId = 0
@@ -74,11 +62,7 @@ function isCancelled(runId: number): boolean {
   return runId !== activeRunId
 }
 
-function withTimeout<T>(
-  promise: Promise<T>,
-  ms: number,
-  message: string,
-): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(message)), ms)
     promise.then(
@@ -121,61 +105,16 @@ async function getCompile(): Promise<CompileFn> {
         TOOLCHAIN_TIMEOUT_MESSAGE,
       )) as { compile: CompileFn }
       return mod.compile
-    })()
+    })().catch((error) => {
+      compilePromise = null
+      throw error
+    })
   }
   return compilePromise
 }
 
-/** Load browsercc entry (CDN). Heavy clang.wasm download happens on first compile. */
-export async function ensureToolchain(): Promise<void> {
-  await getCompile()
-  toolchainReady = true
-}
-
-async function warmCompileOnce(compile: CompileFn): Promise<void> {
-  if (warmed) return
-  warmed = true
-  try {
-    await withTimeout(
-      compile({
-        source: '#include <stdio.h>\nint main(void){puts("ok");return 0;}\n',
-        fileName: 'warm.cpp',
-        flags: [
-          '-std=c++17',
-          '-fno-exceptions',
-          '-O0',
-          `-Wl,--max-memory=${MEMORY_LIMIT_BYTES}`,
-        ],
-      }),
-      COMPILE_TIMEOUT_MS,
-      COMPILE_TIMEOUT_MESSAGE,
-    )
-  } catch {
-    warmed = false
-  }
-}
-
-export function preloadToolchain(): void {
-  void ensureToolchain()
-    .then(async () => {
-      const compile = await getCompile()
-      void warmCompileOnce(compile)
-    })
-    .catch(() => {
-      /* surfaced on first submit / ready banner */
-    })
-}
-
-export function isToolchainReady(): boolean {
-  return toolchainReady
-}
-
 function looksLikeTreeArr(a: JsonValue): a is (number | null)[] {
-  return (
-    Array.isArray(a) &&
-    (a.length === 0 ||
-      a.every((x) => x === null || typeof x === 'number'))
-  )
+  return Array.isArray(a) && (a.length === 0 || a.every((x) => x === null || typeof x === 'number'))
 }
 
 function isMatrix(v: JsonValue): v is JsonValue[][] {
@@ -196,13 +135,11 @@ export function formatStdoutValue(v: JsonValue): string {
     if (isMatrix(v)) {
       return v
         .map((row) =>
-          (row as JsonValue[])
-            .map((x) => formatStdoutValue(x as JsonValue))
-            .join(' '),
+          (row as JsonValue[]).map((x) => (x === '' ? '""' : formatStdoutValue(x as JsonValue))).join(' '),
         )
         .join('\n')
     }
-    return v.map((x) => formatStdoutValue(x as JsonValue)).join(' ')
+    return v.map((x) => (x === '' ? '""' : formatStdoutValue(x as JsonValue))).join(' ')
   }
   return String(v)
 }
@@ -227,10 +164,14 @@ function formatArgBlock(arg: JsonValue, kind: CParamKind | undefined): string {
   if (kind === 'int' || kind === 'float' || typeof arg === 'number') {
     return String(arg)
   }
-  if (kind === 'int_matrix' || kind === 'string_matrix' || isMatrix(arg)) {
+  if (
+    kind === 'int_matrix' ||
+    kind === 'string_matrix' ||
+    (Array.isArray(arg) && arg.length && isMatrix(arg))
+  ) {
     const rows = arg as JsonValue[][]
     // Each row on its own line; trailing blank line ends the matrix argument.
-    return rows.map((row) => formatSequence(row as JsonValue[])).join('\n') + '\n'
+    return rows.length ? rows.map((row) => formatSequence(row as JsonValue[])).join('\n') + '\n' : ''
   }
   if (Array.isArray(arg)) {
     // tree / int_array / tree-like — empty → blank line
@@ -249,12 +190,7 @@ function prepareArgKind(
   if (looksLikeTreeArr(arg)) {
     if (mode === 'raw' || mode === 'raw_tree_return') return 'int_array'
     if (mode === 'trees' || mode === 'trees_return') return 'tree'
-    if (
-      mode === 'value' ||
-      mode === 'tree_return' ||
-      mode === 'serialize' ||
-      mode === 'lca'
-    ) {
+    if (mode === 'value' || mode === 'tree_return' || mode === 'serialize' || mode === 'lca') {
       return argIndex === 0 ? 'tree' : 'int'
     }
   }
@@ -300,8 +236,7 @@ function deepEq(a: JsonValue, b: JsonValue): boolean {
   }
   if (a === null && b === null) return true
   if (typeof a === 'boolean' && typeof b === 'boolean') return a === b
-  if (typeof a === 'boolean' && typeof b === 'number') return a === (b !== 0)
-  if (typeof b === 'boolean' && typeof a === 'number') return b === (a !== 0)
+  if (typeof a === 'boolean' && typeof b === 'number') return Number(a) === b
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false
     return a.every((x, i) => deepEq(x as JsonValue, b[i] as JsonValue))
@@ -331,19 +266,28 @@ function tokenizeAll(text: string): string[] {
  * one row per line, and also accept a flat token stream partitioned by
  * expected row lengths.
  */
-function parseStdout(
-  raw: string,
-  expected: JsonValue,
-): { value?: JsonValue; error?: string } {
-  const text = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+function parseStdout(raw: string, expected: JsonValue): { value?: JsonValue; error?: string } {
+  const text = raw
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
   const trimmed = text.trim()
 
   if (Array.isArray(expected)) {
     if (expected.length === 0) {
-      return { value: [] }
+      return { value: tokenizeAll(text).map(parseToken) }
     }
 
     if (isMatrix(expected)) {
+      if (expected.some((row) => row.some((v) => typeof v === 'string'))) {
+        const rows = trimmed.split('\n').map((line) =>
+          line
+            .trim()
+            .split(/\s+/)
+            .map((token) => (token === '""' ? '' : token)),
+        )
+        return { value: rows }
+      }
       const lines = text
         .split('\n')
         .map((l) => l.trim())
@@ -365,21 +309,23 @@ function parseStdout(
         return { value: expected.map(() => []) }
       }
       if (i !== toks.length) {
-        // Still return partitioned rows so the UI can show actual; deepEq will fail.
-        return { value: rows }
+        return { error: '输出的元素个数与矩阵大小不符' }
       }
       return { value: rows }
     }
 
+    if (expected.every((x) => typeof x === 'string')) {
+      return { value: tokenizeAll(text) }
+    }
     // Flat array (numbers / nulls / mixed tokens)
     if (!trimmed) return { value: [] }
     return { value: tokenizeAll(text).map(parseToken) }
   }
 
+  if (!trimmed && expected === '') return { value: '' }
   if (!trimmed) return { error: '程序无 stdout 输出' }
 
-  // Scalars / strings: use the full trimmed text when expected is a string
-  // with spaces; otherwise prefer token stream (last token wins for debug noise).
+  // Strings can contain spaces. Other scalar results must be a single token.
   if (typeof expected === 'string') {
     // Strip optional surrounding quotes
     const unquoted = trimmed.replace(/^"(.*)"$/s, '$1')
@@ -388,8 +334,8 @@ function parseStdout(
 
   const toks = tokenizeAll(text)
   if (toks.length === 0) return { error: '程序无 stdout 输出' }
-  const last = toks[toks.length - 1]!
-  return { value: parseToken(last) }
+  if (toks.length !== 1) return { error: '只应输出一个值，请去掉调试信息和多余数字。' }
+  return { value: parseToken(toks[0]) }
 }
 
 function hasMainFunction(source: string): boolean {
@@ -421,10 +367,7 @@ async function runWasm(
 ): Promise<{ stdout: string; stderr: string }> {
   if (isCancelled(runId)) throw new Error(CANCELLED_MESSAGE)
 
-  const worker = new Worker(
-    new URL('./wasiRunner.worker.ts', import.meta.url),
-    { type: 'module' },
-  )
+  const worker = new Worker(new URL('./wasiRunner.worker.ts', import.meta.url), { type: 'module' })
   activeWorkers.add(worker)
 
   return new Promise((resolve, reject) => {
@@ -467,11 +410,7 @@ async function runWasm(
           reject(new Error(CANCELLED_MESSAGE))
           return
         }
-        reject(
-          new Error(
-            classifyHostError(err.message || 'Worker 运行失败'),
-          ),
-        )
+        reject(new Error(classifyHostError(err.message || 'Worker 运行失败')))
       })
     }
 
@@ -494,6 +433,7 @@ async function runWasm(
 export async function runProblem(
   problem: Problem,
   userCode: string,
+  functionMode = false,
 ): Promise<RunResult> {
   // New submit cancels any previous in-flight judge.
   cancelActiveRun()
@@ -510,16 +450,16 @@ export async function runProblem(
   if (!userCode.trim()) {
     return failCompile(EMPTY_SUBMIT_MESSAGE)
   }
-  if (!hasMainFunction(userCode)) {
+  if (functionMode && hasMainFunction(userCode)) {
+    return failCompile('函数模式只需要填写指定函数。若已编写 main，请切换到完整程序。')
+  }
+  if (!functionMode && !hasMainFunction(userCode)) {
     return failCompile(MISSING_MAIN_MESSAGE)
   }
 
   let compile: CompileFn
   try {
     compile = await getCompile()
-    if (isCancelled(runId)) return failCompile(CANCELLED_MESSAGE)
-    toolchainReady = true
-    await warmCompileOnce(compile)
     if (isCancelled(runId)) return failCompile(CANCELLED_MESSAGE)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
@@ -529,18 +469,23 @@ export async function runProblem(
     return failCompile(`工具链加载失败：${msg}`)
   }
 
-  // Compile the user's whole program as-is (must include main).
+  const source = functionMode
+    ? (await import('./functionHarness')).buildJudgeSource(problem, userCode)
+    : userCode
   let compiled: { compileOutput: string; module: WebAssembly.Module | null }
   try {
-    compiled = await withTimeout(
-      compile({
-        source: userCode,
-        fileName: 'solution.cpp',
-        flags: COMPILE_FLAGS,
-      }),
-      COMPILE_TIMEOUT_MS,
-      COMPILE_TIMEOUT_MESSAGE,
-    )
+    compiled =
+      lastBuild?.source === source
+        ? { compileOutput: '', module: lastBuild.module }
+        : await withTimeout(
+            compile({
+              source,
+              fileName: 'solution.cpp',
+              flags: COMPILE_FLAGS,
+            }),
+            COMPILE_TIMEOUT_MS,
+            COMPILE_TIMEOUT_MESSAGE,
+          )
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     if (msg === COMPILE_TIMEOUT_MESSAGE) return failCompile(msg)
@@ -552,6 +497,22 @@ export async function runProblem(
   if (!compiled.module) {
     const raw = compiled.compileOutput?.trim() || '编译失败（无详细输出）'
     return failCompile(truncateCompileOutput(raw))
+  }
+  lastBuild = { source, module: compiled.module }
+
+  // The original function harness emits one JSON object for the full suite.
+  // Execute it in the same time-limited worker as a full C program.
+  let functionCases: { actual: JsonValue }[] | undefined
+  if (functionMode) {
+    try {
+      const run = await runWasm(compiled.module, '', runId)
+      functionCases = JSON.parse(run.stdout).cases
+      if (functionCases?.length !== problem.tests.length) throw new Error('测试数量与题目不一致')
+    } catch (e) {
+      return failCompile(
+        e instanceof SyntaxError ? '函数模式请用 return 返回结果，移除 printf 调试输出。' : String(e),
+      )
+    }
   }
 
   const cases: CaseResult[] = []
@@ -571,15 +532,13 @@ export async function runProblem(
     let stdout = ''
     let runError: string | undefined
     try {
-      const result = await runWasm(compiled.module, stdin, runId)
-      stdout = result.stdout
-      if (!stdout.trim() && result.stderr.trim()) {
+      const result = functionCases ? null : await runWasm(compiled.module, stdin, runId)
+      stdout = result?.stdout ?? ''
+      if (!stdout.trim() && result?.stderr.trim()) {
         runError = classifyHostError(result.stderr.trim())
       }
     } catch (e) {
-      runError = classifyHostError(
-        e instanceof Error ? e.message : String(e),
-      )
+      runError = classifyHostError(e instanceof Error ? e.message : String(e))
     }
 
     if (runError === CANCELLED_MESSAGE || isCancelled(runId)) {
@@ -595,22 +554,22 @@ export async function runProblem(
     const expected = t.expected
     let actual: JsonValue | undefined
     let error = runError
-    if (!error) {
+    if (functionCases) actual = functionCases[index].actual
+    else if (!error) {
       const parsed = parseStdout(stdout, expected)
       if (parsed.error) error = parsed.error
       else actual = parsed.value
     }
 
-    const passed =
-      !error && actual !== undefined && deepEq(expected, actual as JsonValue)
+    const passed = !error && actual !== undefined && deepEq(expected, actual as JsonValue)
     const hint = passed
       ? undefined
-      : t.hint || inferHint(expected, actual as JsonValue | undefined, error)
+      : t.hint || (!error && problem.lesson?.trap) || inferHint(expected, actual, error)
     cases.push({
       index,
       passed,
       sample: !!t.sample,
-      inputLabel: t.inputLabel,
+      inputLabel: stdin.trimEnd(),
       expected,
       actual: actual as JsonValue | undefined,
       error,
@@ -626,5 +585,3 @@ export async function runProblem(
     totalCount: cases.length,
   }
 }
-
-export const PAGES_BUILD = '20261121T110000Z-struct-analysis'

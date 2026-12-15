@@ -1,8 +1,6 @@
-import puppeteer from 'puppeteer-core'
+import assert from 'node:assert/strict'
+import { exercise } from './browser.mjs'
 
-const BASE = process.env.APP_URL || 'http://127.0.0.1:5173'
-
-/** Minimal full-program helpers shared by BAD/GOOD smoke solutions (token I/O). */
 const HELPERS = `#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -165,145 +163,20 @@ int main(void) {
 }
 `
 
-const browser = await puppeteer.launch({
-  executablePath: '/usr/bin/google-chrome-stable',
-  headless: true,
-  protocolTimeout: 600000,
-  args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+await exercise(async ({ page, open, edit, submit }) => {
+  await open('preorder')
+  const code = () => page.$eval('.cm-content', (e) => e.innerText.trim())
+  assert.equal(await code(), '')
+  await edit('int x;')
+  await page.click('button[title="恢复初始代码"]')
+  await page.waitForFunction(() => document.querySelector('.cm-content').innerText.trim() === '')
+  assert.match(await page.$eval('.statement', (e) => e.innerText), /NULL/)
+  assert.match(await submit('   \n\t ', false), /提交内容为空/)
+  assert.match(await submit(BAD, false), /实际输出/)
+  const actual = await page.$eval('.cases details[open] .diff div:last-child pre', (e) => e.innerText)
+  assert.equal(actual.trim(), '1 3 2')
+  await submit(GOOD_LINES, true)
+  await submit(GOOD, true)
+  await open('max-depth')
+  await submit(DEPTH, true)
 })
-const page = await browser.newPage()
-await page.setViewport({ width: 1400, height: 900 })
-page.setDefaultTimeout(600000)
-page.on('console', (msg) => console.log('browser:', msg.type(), msg.text()))
-page.on('pageerror', (err) => console.log('pageerror:', err.message))
-await page.goto(BASE, { waitUntil: 'networkidle2' })
-
-await page.click('button.btn--primary')
-await page.waitForFunction(
-  () => document.body.innerText.includes('C 工具链就绪'),
-  { timeout: 300000 },
-)
-await page.waitForFunction(() => window.__treePractice, { timeout: 30000 })
-
-const initial = await page.evaluate(() => window.__treePractice.getCode())
-if (initial.trim() !== '') {
-  console.error('FAIL: editor should start empty, got length', initial.length)
-  process.exitCode = 1
-} else {
-  console.log('editor starts empty')
-}
-
-await page.evaluate(() => {
-  window.__treePractice.setCode('int x;')
-})
-await page.evaluate(() => {
-  const btns = Array.from(document.querySelectorAll('.editor-toolbar button'))
-  const reset = btns.find((b) => b.textContent?.includes('重置'))
-  if (!reset) throw new Error('reset button missing')
-  reset.click()
-})
-await new Promise((r) => setTimeout(r, 200))
-const afterReset = await page.evaluate(() => window.__treePractice.getCode())
-if (afterReset.trim() !== '') {
-  console.error('FAIL: reset should clear editor', JSON.stringify(afterReset))
-  process.exitCode = 1
-} else {
-  console.log('reset clears to empty')
-}
-
-const bodyText = await page.evaluate(() => document.body.innerText)
-if (!/NULL|空格分隔|不要方括号/.test(bodyText)) {
-  console.error('FAIL: statement/callout should describe token I/O')
-  process.exitCode = 1
-} else {
-  console.log('I/O rules visible in UI')
-}
-
-console.log('ready')
-
-async function run(code, label) {
-  const t0 = Date.now()
-  await page.evaluate(async (src) => {
-    await window.__treePractice.submit(src)
-  }, code)
-  const elapsed = Date.now() - t0
-  const result = await page.evaluate(() => window.__treePractice.getResult())
-  console.log(`=== ${label} === (${elapsed}ms)`)
-  console.log(
-    JSON.stringify(
-      {
-        ok: result?.ok,
-        passed: result?.passedCount,
-        total: result?.totalCount,
-        compileError: result?.compileError?.slice?.(0, 200),
-        actual0: result?.cases?.[0]?.actual,
-        error0: result?.cases?.[0]?.error,
-        hint0: result?.cases?.[0]?.hint,
-      },
-      null,
-      2,
-    ),
-  )
-  return { result, elapsed }
-}
-
-async function openProblem(titleSubstr) {
-  await page.evaluate((sub) => {
-    const links = Array.from(document.querySelectorAll('button.problem-link'))
-    const hit = links.find((b) => b.textContent?.includes(sub))
-    if (!hit) throw new Error('problem not found: ' + sub)
-    hit.click()
-  }, titleSubstr)
-  await new Promise((r) => setTimeout(r, 300))
-}
-
-const { result: empty } = await run('   \n\t  ', 'EMPTY')
-const emptyMsg = empty?.compileError || ''
-if (empty?.ok || !/提交内容为空/.test(emptyMsg)) {
-  console.error('FAIL: empty submit should CE with 提交内容为空, got', emptyMsg)
-  process.exitCode = 1
-} else {
-  console.log('empty submit ok')
-}
-
-const { result: bad } = await run(BAD, 'BAD')
-const badActual = bad?.cases?.[0]?.actual
-if (bad?.compileError) {
-  console.error('FAIL: bad solution failed to compile', bad.compileError)
-  process.exitCode = 1
-} else if (badActual == null) {
-  console.error('FAIL: first bad case actual is null/undefined', badActual)
-  process.exitCode = 1
-} else if (JSON.stringify(badActual) === JSON.stringify([1, 2, 3])) {
-  console.error('FAIL: bad solution unexpectedly matched expected')
-  process.exitCode = 1
-} else {
-  console.log('bad actual ok:', badActual)
-}
-
-const { result: goodLines } = await run(GOOD_LINES, 'GOOD_LINES')
-if (!goodLines?.ok) {
-  console.error('FAIL: multi-line good preorder should pass', goodLines)
-  process.exitCode = 1
-} else {
-  console.log('good multi-line preorder ok')
-}
-
-const { result: good } = await run(GOOD, 'GOOD')
-if (!good?.ok) {
-  console.error('FAIL: good solution did not pass', good)
-  process.exitCode = 1
-} else {
-  console.log('good space-separated ok')
-}
-
-await openProblem('最大深度')
-const { result: depth } = await run(DEPTH, 'DEPTH')
-if (!depth?.ok) {
-  console.error('FAIL: scalar max-depth should pass', depth)
-  process.exitCode = 1
-} else {
-  console.log('scalar max-depth ok')
-}
-
-await browser.close()

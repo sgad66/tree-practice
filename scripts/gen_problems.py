@@ -149,6 +149,8 @@ IO_NOTE = (
 def fmt_io_token(v: Any) -> str:
     if v is None:
         return "NULL"
+    if v == "":
+        return '""'
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, float):
@@ -3336,7 +3338,7 @@ def extend_catalog(C: list[ProblemDef]) -> list[ProblemDef]:
             "输出二叉树矩阵",
             "construct",
             "中等",
-            "按题意把树填进 m×n 字符矩阵并返回（空位为 \"\"）。",
+            "设树共有 h 层。用 h 行、2^h−1 列打印树，每棵子树根写在对应列区间的中点，左右子树分别占下行的左右半区。空位用两个英文双引号 \"\" 表示。",
             [{"input": "root = [1,2]", "output": '[["","1",""],["2","",""]]'}],
             "printTree",
             "(root: Optional[TreeNode]) -> List[List[str]]",
@@ -4134,6 +4136,8 @@ TOPICS = [
     ("sa_string", "课·串与匹配", "对齐 CH5：基本运算、朴素/KMP"),
     ("sa_tree", "课·树与查找树", "对齐 CH6：完全树、BST、AVL、Huffman"),
     ("sa_graph", "课·图算法", "对齐 CH7：拓扑、Dijkstra、MST"),
+    ("sa_sort", "课·排序", "CH8 插入、希尔、交换、堆、归并与基数排序"),
+    ("sa_search", "课·查找", "CH9 折半、分块、B 树、散列与 ASL"),
     ("sa_params", "课·引用与传参", "对齐《引用和参数传递》"),
 ]
 
@@ -4156,6 +4160,7 @@ def emit_ts_module(topic_id: str, problems: list[dict]) -> str:
             "cAbi",
             "harnessExtras",
             "tests",
+            "lesson",
         ]:
             if key not in p:
                 continue
@@ -4180,7 +4185,9 @@ def main():
         seen.add(p["id"])
         unique.append(p)
 
-    materialized = [materialize(p) for p in unique]
+    from labs import chapters
+    materialized = [materialize(p) for p in unique] + chapters()
+    assert len({p["id"] for p in materialized}) == len(materialized)
     by_topic: dict[str, list] = {t[0]: [] for t in TOPICS}
     for p in materialized:
         by_topic[p["topic"]].append(p)

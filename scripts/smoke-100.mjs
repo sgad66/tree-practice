@@ -1,6 +1,5 @@
-import puppeteer from 'puppeteer-core'
-
-const BASE = process.env.APP_URL || 'http://127.0.0.1:5173'
+import assert from 'node:assert/strict'
+import { exercise } from './browser.mjs'
 
 const HELPERS = `#include <stdio.h>
 #include <stdlib.h>
@@ -197,79 +196,19 @@ int main(void) {
   },
 ]
 
-const browser = await puppeteer.launch({
-  executablePath: '/usr/bin/google-chrome-stable',
-  headless: true,
-  protocolTimeout: 600000,
-  args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
-})
-const page = await browser.newPage()
-page.setDefaultTimeout(600000)
-await page.goto(BASE, { waitUntil: 'networkidle2' })
-
-await page.click('button.btn--primary')
-await page.waitForFunction(
-  () => document.body.innerText.includes('C 工具链就绪'),
-  { timeout: 300000 },
-)
-await page.waitForFunction(() => window.__treePractice, { timeout: 30000 })
-
-const initial = await page.evaluate(() => window.__treePractice.getCode())
-if (initial.trim() !== '') {
-  console.error('FAIL: editor should start empty')
-  process.exitCode = 1
-} else {
-  console.log('editor starts empty')
-}
-
-const sidebarCount = await page.evaluate(() => document.querySelectorAll('.problem-link').length)
-console.log('sidebar problem links', sidebarCount)
-if (sidebarCount !== 100) {
-  console.error('Expected 100 problem links')
-  process.exitCode = 1
-}
-
-async function openByTitle(title) {
-  const ok = await page.evaluate((t) => {
-    const btns = Array.from(document.querySelectorAll('.problem-link'))
-    const b = btns.find((x) => x.textContent?.includes(t))
-    if (!b) return false
-    b.click()
-    return true
-  }, title)
-  if (!ok) throw new Error('cannot open ' + title)
-  await page.waitForFunction(
-    (t) => document.querySelector('.statement h1')?.textContent?.includes(t),
-    { timeout: 10000 },
-    title,
+await exercise(async ({ page, open, submit }) => {
+  await open()
+  await page.evaluate(() =>
+    Array.from(document.querySelectorAll('button'))
+      .find((b) => b.textContent.trim() === '二叉树专项')
+      .click(),
   )
-}
-
-for (const c of CASES) {
-  await openByTitle(c.openTitle)
-  const code = await page.evaluate(() => window.__treePractice.getCode())
-  if (code.trim() !== '') {
-    console.error('FAIL: editor not empty after switch', c.label, code.length)
-    process.exitCode = 1
+  await page.waitForFunction(() => document.querySelectorAll('.problem-link').length === 100)
+  for (const item of CASES) {
+    await open(item.label.split('/')[1])
+    assert.match(await page.$eval('.statement h2', (e) => e.innerText), new RegExp(item.openTitle))
+    assert.equal(await page.$eval('.cm-content', (e) => e.innerText.trim()), '')
+    await submit(item.bad, false)
+    await submit(item.good, true)
   }
-  await page.evaluate(async (src) => {
-    await window.__treePractice.submit(src)
-  }, c.bad)
-  let result = await page.evaluate(() => window.__treePractice.getResult())
-  console.log(c.label, 'bad ok?', result?.ok, 'passed', result?.passedCount)
-  if (result?.ok) {
-    console.error('FAIL: bad should not pass', c.label)
-    process.exitCode = 1
-  }
-  await page.evaluate(async (src) => {
-    await window.__treePractice.submit(src)
-  }, c.good)
-  result = await page.evaluate(() => window.__treePractice.getResult())
-  console.log(c.label, 'good ok?', result?.ok, 'passed', result?.passedCount, result?.compileError?.slice?.(0, 160))
-  if (!result?.ok) {
-    console.error('FAIL: good should pass', c.label, result)
-    process.exitCode = 1
-  }
-}
-
-await browser.close()
+})

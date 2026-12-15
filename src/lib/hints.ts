@@ -12,11 +12,7 @@ function sameMultiset(a: number[], b: number[]): boolean {
 }
 
 /** Infer a short Chinese hint about the bug class from expected vs actual. */
-export function inferHint(
-  expected: JsonValue,
-  actual: JsonValue | undefined,
-  error?: string,
-): string {
+export function inferHint(expected: JsonValue, actual: JsonValue | undefined, error?: string): string {
   if (error) {
     if (/运行超时|死循环|timeout/i.test(error)) {
       return '运行超时：检查是否有死循环，或递归缺少正确的终止条件。'
@@ -47,25 +43,25 @@ export function inferHint(
   }
 
   if (typeof expected === 'boolean' && typeof actual === 'boolean') {
-    return '布尔结果相反：复查边界（空树、单节点、相等节点）与比较方向。'
+    return '检查判断条件的方向，特别是空输入和相等的情况。'
   }
 
   if (typeof expected === 'number' && typeof actual === 'number') {
     if (actual === expected - 1 || actual === expected + 1) {
-      return '疑似 off-by-one：深度/计数是节点数还是边数？空树返回值是否正确？'
+      return '结果相差 1。检查起始下标、循环边界以及是否要计入首尾两项。'
     }
     if (actual === 0 && expected < 0) {
-      return '负数路径被吞掉了：不要把答案默认初始化为 0。'
+      return '预期结果为负数，请检查初值是否错误地设成了 0。'
     }
-    return '数值不对：检查是否漏统计某条子树，或在中途错误截断。'
+    return '从第一组失败输入开始手算，逐次核对变量更新与返回值。'
   }
 
   if (isNumberArray(expected) && isNumberArray(actual)) {
     if (sameMultiset(expected, actual) && expected.join() !== actual.join()) {
-      return '元素对但顺序不对：遍历次序（前/中/后/层序）写错了。'
+      return '元素相同，顺序不同。检查遍历方向和相同关键字的处理顺序。'
     }
     if (actual.length === 0 && expected.length > 0) {
-      return '返回了空列表：可能未真正遍历，或根为 NULL 时过早返回。'
+      return '程序没有输出所需元素。检查读取格式、循环入口与提前返回的分支。'
     }
     return '序列不匹配：对照样例手推一遍遍历/构造过程。'
   }
@@ -73,11 +69,11 @@ export function inferHint(
   if (Array.isArray(expected) && Array.isArray(actual)) {
     const flatE = JSON.stringify(expected)
     const flatA = JSON.stringify(actual)
-    if (flatE.replace(/[\[\],\s]/g, '') === flatA.replace(/[\[\],\s]/g, '')) {
-      return '结构分组有误：层序应「按层分包」；或树的 null 占位丢失导致形状不对。'
+    if (flatE.replace(/[[\],\s]/g, '') === flatA.replace(/[[\],\s]/g, '')) {
+      return '元素可能相同，请核对行列分组和空位。'
     }
-    return '结构或内容不匹配：注意 null 子节点与左右顺序。'
+    return '核对每行长度、空位和输出顺序。'
   }
 
-  return '输出与期望不符：对比失败用例的输入，逐步跟踪递归状态。'
+  return '对照失败用例逐步检查中间状态和输出格式。'
 }
